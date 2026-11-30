@@ -6,27 +6,63 @@ import application.RepairOrder;
 import repository.InMemoryRepairRepository;
 import repository.RepairRepository;
 
+// 🆕 ДОБАВЛЕНО: Импорты для работы с метриками Micrometer
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.prometheus.PrometheusConfig;
+import io.micrometer.prometheus.PrometheusMeterRegistry;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class AutoService {
     private static final Logger LOGGER = LoggerFactory.getLogger(AutoService.class);
-    private static final String myWrongConstantName = "test";
     private final RepairRepository repository;
 
-    public AutoService(RepairRepository repository) {
+    // 🆕 ДОБАВЛЕНО: Объявление счетчиков (Counters) для мониторинга
+    private final Counter ordersTotal;
+    private final Counter ordersSuccessTotal;
+    private final Counter ordersErrorTotal;
+
+    // 🔄 ИЗМЕНЕНО: В конструктор добавлен параметр MeterRegistry для регистрации метрик
+    public AutoService(RepairRepository repository, MeterRegistry meterRegistry) {
         this.repository = repository;
+
+        // 🆕 ДОБАВЛЕНО: Инициализация и регистрация метрик в реестре
+        this.ordersTotal = Counter.builder("auto_service_orders_total")
+                .description("Общее количество попыток создания заказа")
+                .register(meterRegistry);
+
+        this.ordersSuccessTotal = Counter.builder("auto_service_orders_success_total")
+                .description("Количество успешно созданных заказов")
+                .register(meterRegistry);
+
+        this.ordersErrorTotal = Counter.builder("auto_service_orders_error_total")
+                .description("Количество ошибок при создании заказа")
+                .register(meterRegistry);
     }
 
     public void createOrder(RepairOrder order) {
+        // 🆕 ДОБАВЛЕНО: Увеличиваем общее количество попыток при каждом вызове метода
+        ordersTotal.increment();
+
         LOGGER.info("Создание нового заказа на обслуживание: автомобиль {} [{}], клиент: {}, описание: {}",
                 order.getCar().getBrand(),
                 order.getCar().getPlate(),
                 order.getCustomer().getName(),
                 order.getDescription());
 
+        // 🆕 ДОБАВЛЕНО: Имитация проверки валидности (для демонстрации счетчика ошибок)
+        if (order.getDescription() == null || order.getDescription().trim().isEmpty()) {
+            ordersErrorTotal.increment(); // 🆕 Увеличиваем счетчик ошибок
+            LOGGER.error("Попытка создать заказ без описания работ");
+            throw new IllegalArgumentException("Описание работ не может быть пустым");
+        }
+
         repository.save(order);
 
+        // 🆕 ДОБАВЛЕНО: Увеличиваем счетчик успешных операций
+        ordersSuccessTotal.increment();
         LOGGER.info("Заказ №{} успешно создан", order.getId());
     }
 
@@ -73,18 +109,42 @@ public class AutoService {
         return order;
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        // 🆕 ДОБАВЛЕНО: 1. Создаем реестр метрик Prometheus
+        PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+
+        // 🆕 ДОБАВЛЕНО: 2. Запускаем HTTP-сервер для отдачи метрик по адресу /metrics
+        // (Убедитесь, что класс MetricsServer создан в том же пакете, код ниже)
+        MetricsServer metricsServer = new MetricsServer(registry);
+        metricsServer.start(8081);
+
         RepairRepository repository = new InMemoryRepairRepository();
-        AutoService service = new AutoService(repository);
+
+        // 🔄 ИЗМЕНЕНО: 3. Передаем registry в конструктор сервиса
+        AutoService service = new AutoService(repository, registry);
+
         Car car = new Car("Toyota", "Camry", "А123БВ");
         Customer customer = new Customer(1, "Иван");
+
+        // 🟢 СЦЕНАРИЙ 1: Успешная операция (увеличит ordersTotal и ordersSuccessTotal)
         RepairOrder order = new RepairOrder(1, car, customer, "Замена масла");
         service.createOrder(order);
+
         System.out.println("Создан заказ: " + service.findOrder(1));
         service.changeStatus(1, "IN_PROGRESS");
-        System.out.println("Статус изменен: " + service.findOrder(1));
         service.markRepairDone(1);
         service.changeStatus(1, "COMPLETED");
         System.out.println("Заказ успешно завершен: " + service.findOrder(1));
+
+        // 🔴 СЦЕНАРИЙ 2: Ошибочная операция (увеличит ordersTotal и ordersErrorTotal)
+        System.out.println("\n--- Попытка создать некорректный заказ ---");
+        try {
+            RepairOrder badOrder = new RepairOrder(2, car, customer, ""); // Пустое описание
+            service.createOrder(badOrder);
+        } catch (IllegalArgumentException e) {
+            LOGGER.warn("Ожидаемая ошибка перехвачена: {}", e.getMessage());
+        }
+
+        System.out.println("\n✅ Приложение работает. Метрики доступны по адресу: http://localhost:8081/metrics");
     }
 }
