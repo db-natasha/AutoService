@@ -1,7 +1,6 @@
 pipeline {
     agent any
     
-    // 🆕 ЛР7: Параметр выбора окружения
     parameters {
         choice(
             name: 'APP_ENVIRONMENT',
@@ -13,7 +12,6 @@ pipeline {
     environment {
         MAVEN_CMD = 'C:/Program Files/JetBrains/IntelliJ IDEA 2026.2.3/plugins/maven-plugin/lib/maven3/bin/mvn.cmd'
         JAVA_HOME = 'C:/Users/37544/AppData/Local/Programs/Microsoft/jdk-25.0.4.101-hotspot'
-        // 🆕 ЛР7: Путь к конфигурации зависит от выбранного окружения
         APP_CONFIG = "config/${params.APP_ENVIRONMENT}.properties"
     }
 
@@ -53,27 +51,23 @@ pipeline {
             }
         }
 
-        // 🆕 ЛР7: Этап проверки конфигурации
+        // 🆕 ЛР7: Проверка конфигурации через Maven exec:java
         stage('Config Validation') {
             steps {
                 echo "=== Проверка конфигурации для окружения: ${params.APP_ENVIRONMENT} ==="
                 echo "Файл конфигурации: ${env.APP_CONFIG}"
-                bat "\"${env.JAVA_HOME}\\bin\\java.exe\" -cp target/classes -Dapp.config=${env.APP_CONFIG} service.AutoService --validate-only"
+                bat "\"${env.MAVEN_CMD}\" exec:java -Dexec.mainClass=service.AutoService -Dexec.args=\"--validate-only\" -Dapp.config=${env.APP_CONFIG}"
             }
         }
 
-        // 🆕 ЛР7: Этап с использованием секрета из Jenkins Credentials
+        // 🆕 ЛР7: Проверка с секретом из Jenkins Credentials
         stage('Config Validation with Secret') {
             steps {
                 echo "=== Проверка конфигурации с секретным ключом ==="
-                // Получаем секрет из Jenkins Credentials
                 withCredentials([string(credentialsId: 'auto-service-secret-key', variable: 'SECRET_KEY')]) {
                     echo "Окружение: ${params.APP_ENVIRONMENT}"
                     echo "Секретный ключ получен из Jenkins Credentials (значение скрыто)"
-                    // ❗ НЕ выводим значение секрета!
-                    // echo "Secret: ${SECRET_KEY}"  ← ТАК ДЕЛАТЬ НЕЛЬЗЯ
-
-                    bat "\"${env.JAVA_HOME}\\bin\\java.exe\" -cp target/classes -Dapp.config=${env.APP_CONFIG} -Dapp.secret.key=${SECRET_KEY} service.AutoService --validate-only"
+                    bat "\"${env.MAVEN_CMD}\" exec:java -Dexec.mainClass=service.AutoService -Dexec.args=\"--validate-only\" -Dapp.config=${env.APP_CONFIG} -Dapp.secret.key=${SECRET_KEY}"
                 }
             }
         }
