@@ -4,7 +4,8 @@ target/
 *.iml
 *.iws
 *.ipr
-
+config/local.properties
+config/secret.properties
 .DS_Store
 *.class
 *.jar

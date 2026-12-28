@@ -6,7 +6,6 @@ import application.RepairOrder;
 import repository.InMemoryRepairRepository;
 import repository.RepairRepository;
 
-// 🆕 ДОБАВЛЕНО: Импорты для работы с метриками Micrometer
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.prometheus.PrometheusConfig;
@@ -18,17 +17,25 @@ import org.slf4j.LoggerFactory;
 public class AutoService {
     private static final Logger LOGGER = LoggerFactory.getLogger(AutoService.class);
     private final RepairRepository repository;
-
-    // 🆕 ДОБАВЛЕНО: Объявление счетчиков (Counters) для мониторинга
     private final Counter ordersTotal;
     private final Counter ordersSuccessTotal;
     private final Counter ordersErrorTotal;
 
-    // 🔄 ИЗМЕНЕНО: В конструктор добавлен параметр MeterRegistry для регистрации метрик
-    public AutoService(RepairRepository repository, MeterRegistry meterRegistry) {
-        this.repository = repository;
+    // 🆕 ЛР7: Поле конфигурации
+    private final ApplicationConfig config;
+    private int activeOrders = 0;
 
-        // 🆕 ДОБАВЛЕНО: Инициализация и регистрация метрик в реестре
+    /**
+     * Основной конструктор с конфигурацией (для продакшн-запуска).
+     */
+    public AutoService(RepairRepository repository, MeterRegistry meterRegistry, ApplicationConfig config) {
+        this.repository = repository;
+        this.config = config;
+
+        LOGGER.info("Инициализация AutoService в окружении: {}", config.getEnvironment());
+        LOGGER.info("Максимальное количество рабочих постов: {}", config.getMaxWorkPosts());
+        LOGGER.info("Продолжительность слота обслуживания: {} мин", config.getServiceSlotDuration());
+
         this.ordersTotal = Counter.builder("auto_service_orders_total")
                 .description("Общее количество попыток создания заказа")
                 .register(meterRegistry);
@@ -42,9 +49,24 @@ public class AutoService {
                 .register(meterRegistry);
     }
 
+    /**
+     * Вспомогательный конструктор для тестов (без конфигурации, использует значения по умолчанию).
+     * Сохранён для обратной совместимости с существующими тестами ЛР №6.
+     */
+    public AutoService(RepairRepository repository, MeterRegistry meterRegistry) {
+        this(repository, meterRegistry, new ApplicationConfig(5, 60, "test", "test-secret"));
+    }
+
     public void createOrder(RepairOrder order) {
-        // 🆕 ДОБАВЛЕНО: Увеличиваем общее количество попыток при каждом вызове метода
         ordersTotal.increment();
+
+        // 🆕 ЛР7: Проверка лимита рабочих постов из конфигурации
+        if (activeOrders >= config.getMaxWorkPosts()) {
+            ordersErrorTotal.increment();
+            LOGGER.error("Отказ в создании заказа: все {} рабочие посты заняты", config.getMaxWorkPosts());
+            throw new IllegalStateException(
+                    "Все рабочие посты заняты (лимит: " + config.getMaxWorkPosts() + ")");
+        }
 
         LOGGER.info("Создание нового заказа на обслуживание: автомобиль {} [{}], клиент: {}, описание: {}",
                 order.getCar().getBrand(),
@@ -52,16 +74,14 @@ public class AutoService {
                 order.getCustomer().getName(),
                 order.getDescription());
 
-        // 🆕 ДОБАВЛЕНО: Имитация проверки валидности (для демонстрации счетчика ошибок)
         if (order.getDescription() == null || order.getDescription().trim().isEmpty()) {
-            ordersErrorTotal.increment(); // 🆕 Увеличиваем счетчик ошибок
+            ordersErrorTotal.increment();
             LOGGER.error("Попытка создать заказ без описания работ");
             throw new IllegalArgumentException("Описание работ не может быть пустым");
         }
 
         repository.save(order);
-
-        // 🆕 ДОБАВЛЕНО: Увеличиваем счетчик успешных операций
+        activeOrders++;
         ordersSuccessTotal.increment();
         LOGGER.info("Заказ №{} успешно создан", order.getId());
     }
@@ -74,6 +94,7 @@ public class AutoService {
             throw new IllegalArgumentException("Заказ не найден");
         }
         order.setRepairDone(true);
+        activeOrders--;  // 🆕 освобождаем пост
         LOGGER.info("Заказ №{} отмечен как выполненный", id);
     }
 
@@ -99,6 +120,22 @@ public class AutoService {
         LOGGER.info("Статус заказа №{} успешно изменен на {}", id, newStatus);
     }
 
+    /**
+     * 🆕 ЛР7: Административная операция изменения статуса с проверкой секретного ключа.
+     * Использует секрет из конфигурации (в реальном проекте — из Jenkins Credentials).
+     */
+    public void changeStatusWithSecret(int id, String newStatus, String providedSecret) {
+        LOGGER.info("Попытка изменить статус заказа №{} с предоставленным ключом", id);
+
+        if (providedSecret == null || !providedSecret.equals(config.getSecretKey())) {
+            LOGGER.error("Отказ в изменении статуса: неверный секретный ключ");
+            throw new SecurityException("Неверный секретный ключ для административной операции");
+        }
+
+        changeStatus(id, newStatus);
+        LOGGER.info("Статус заказа №{} изменён администратором (окружение: {})", id, config.getEnvironment());
+    }
+
     public RepairOrder findOrder(int id) {
         RepairOrder order = repository.findById(id);
         if (order == null) {
@@ -109,42 +146,94 @@ public class AutoService {
         return order;
     }
 
-    public static void main(String[] args) throws Exception {
-        // 🆕 ДОБАВЛЕНО: 1. Создаем реестр метрик Prometheus
-        PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+    // 🆕 ЛР7: Геттер для конфигурации (нужен для тестов)
+    public ApplicationConfig getConfig() {
+        return config;
+    }
 
-        // 🆕 ДОБАВЛЕНО: 2. Запускаем HTTP-сервер для отдачи метрик по адресу /metrics
-        // (Убедитесь, что класс MetricsServer создан в том же пакете, код ниже)
+    public static void main(String[] args) throws Exception {
+        // 🆕 ЛР7: Режим только проверки конфигурации (без запуска сервера)
+        if (args.length > 0 && args[0].equals("--validate-only")) {
+            String configPath = resolveConfigPath(args);
+            LOGGER.info("Режим проверки конфигурации: {}", configPath);
+            ApplicationConfig config = new ApplicationConfig(configPath);
+            LOGGER.info("✅ Конфигурация корректна: {}", config);
+            return;
+        }
+
+        // 🆕 ЛР7: Определяем путь к конфигурации
+        String configPath = resolveConfigPath(args);
+        LOGGER.info("Используемая конфигурация: {}", configPath);
+
+        // 🆕 ЛР7: Загружаем конфигурацию
+        ApplicationConfig config = new ApplicationConfig(configPath);
+
+        // Создаём реестр метрик
+        PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
         MetricsServer metricsServer = new MetricsServer(registry);
         metricsServer.start(8081);
 
         RepairRepository repository = new InMemoryRepairRepository();
-
-        // 🔄 ИЗМЕНЕНО: 3. Передаем registry в конструктор сервиса
-        AutoService service = new AutoService(repository, registry);
+        AutoService service = new AutoService(repository, registry, config);
 
         Car car = new Car("Toyota", "Camry", "А123БВ");
         Customer customer = new Customer(1, "Иван");
 
-        // 🟢 СЦЕНАРИЙ 1: Успешная операция (увеличит ordersTotal и ordersSuccessTotal)
-        RepairOrder order = new RepairOrder(1, car, customer, "Замена масла");
-        service.createOrder(order);
+        // 🆕 ЛР7: Демонстрация работы с конфигурацией
+        LOGGER.info("=== Демонстрация работы с окружением: {} ===", config.getEnvironment());
+        LOGGER.info("Лимит рабочих постов: {}", config.getMaxWorkPosts());
+        LOGGER.info("Длительность слота: {} мин", config.getServiceSlotDuration());
 
-        System.out.println("Создан заказ: " + service.findOrder(1));
-        service.changeStatus(1, "IN_PROGRESS");
-        service.markRepairDone(1);
-        service.changeStatus(1, "COMPLETED");
-        System.out.println("Заказ успешно завершен: " + service.findOrder(1));
-
-        // 🔴 СЦЕНАРИЙ 2: Ошибочная операция (увеличит ordersTotal и ordersErrorTotal)
-        System.out.println("\n--- Попытка создать некорректный заказ ---");
-        try {
-            RepairOrder badOrder = new RepairOrder(2, car, customer, ""); // Пустое описание
-            service.createOrder(badOrder);
-        } catch (IllegalArgumentException e) {
-            LOGGER.warn("Ожидаемая ошибка перехвачена: {}", e.getMessage());
+        // Создаём заказы до заполнения всех постов + один лишний (должен быть отклонён)
+        int attemptCount = config.getMaxWorkPosts() + 1;
+        for (int i = 1; i <= attemptCount; i++) {
+            try {
+                RepairOrder order = new RepairOrder(i, car, customer, "Заказ №" + i);
+                service.createOrder(order);
+                LOGGER.info("Заказ №{} успешно создан", i);
+            } catch (IllegalStateException e) {
+                LOGGER.warn("Заказ №{} отклонён: {}", i, e.getMessage());
+            }
         }
 
-        System.out.println("\n✅ Приложение работает. Метрики доступны по адресу: http://localhost:8081/metrics");
+        // 🆕 ЛР7: Демонстрация использования секрета
+        LOGGER.info("=== Демонстрация секретного ключа ===");
+        try {
+            service.changeStatusWithSecret(1, "IN_PROGRESS", config.getSecretKey());
+            LOGGER.info("✅ Статус изменён с правильным ключом");
+        } catch (SecurityException e) {
+            LOGGER.error("❌ Ошибка: {}", e.getMessage());
+        }
+
+        try {
+            service.changeStatusWithSecret(1, "COMPLETED", "WRONG-KEY");
+        } catch (SecurityException e) {
+            LOGGER.warn("⚠️ Попытка с неверным ключом отклонена: {}", e.getMessage());
+        }
+
+        System.out.println("\n✅ Приложение работает. Конфигурация: " + configPath);
+        System.out.println("Метрики: http://localhost:8081/metrics");
+    }
+
+    /**
+     * 🆕 ЛР7: Определяет путь к файлу конфигурации.
+     * Приоритет: системное свойство app.config > переменная окружения APP_CONFIG > default (dev).
+     */
+    private static String resolveConfigPath(String[] args) {
+        // 1. Проверяем системное свойство Java (-Dapp.config=...)
+        String configPath = System.getProperty("app.config");
+        if (configPath != null && !configPath.isEmpty()) {
+            return configPath;
+        }
+
+        // 2. Проверяем переменную окружения
+        configPath = System.getenv("APP_CONFIG");
+        if (configPath != null && !configPath.isEmpty()) {
+            return configPath;
+        }
+
+        // 3. Значение по умолчанию
+        LOGGER.warn("Конфигурация не указана, используется config/dev.properties по умолчанию");
+        return "config/dev.properties";
     }
 }
