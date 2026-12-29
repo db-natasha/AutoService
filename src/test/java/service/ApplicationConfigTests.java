@@ -60,7 +60,6 @@ public class ApplicationConfigTests {
                         "service.slot.duration=30\n" +
                         "app.secret.key=KEY"
         );
-        // ✅ Просто проверяем, что исключение брошено (без проверки текста)
         assertThrows(IllegalArgumentException.class,
                 () -> new ApplicationConfig(config.getAbsolutePath()));
     }

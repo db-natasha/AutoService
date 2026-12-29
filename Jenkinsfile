@@ -51,7 +51,6 @@ pipeline {
             }
         }
 
-        // 🆕 ЛР7: Проверка конфигурации через Maven exec:java
         stage('Config Validation') {
             steps {
                 echo "=== Проверка конфигурации для окружения: ${params.APP_ENVIRONMENT} ==="
@@ -60,10 +59,8 @@ pipeline {
             }
         }
 
-        // 🆕 ЛР7: Проверка с секретом из Jenkins Credentials
         stage('Config Validation with Secret') {
             steps {
-                echo "=== Проверка конфигурации с секретным ключом ==="
                 withCredentials([string(credentialsId: 'auto-service-secret-key', variable: 'SECRET_KEY')]) {
                     echo "Окружение: ${params.APP_ENVIRONMENT}"
                     echo "Секретный ключ получен из Jenkins Credentials (значение скрыто)"
@@ -81,7 +78,7 @@ pipeline {
             echo "✅ Pipeline успешно выполнен для окружения ${params.APP_ENVIRONMENT}"
         }
         failure {
-            echo "❌ Pipeline завершился с ошибкой"
+            echo "Pipeline завершился с ошибкой"
         }
     }
 }

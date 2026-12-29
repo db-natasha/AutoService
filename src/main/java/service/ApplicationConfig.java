@@ -2,7 +2,6 @@ package service;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.Properties;
@@ -16,10 +15,7 @@ public class ApplicationConfig {
     private final int serviceSlotDuration;
     private final String secretKey;
 
-    /**
-     * Основной конструктор: загружает конфигурацию из файла.
-     * Бросает IOException, если файл не найден.
-     */
+
     public ApplicationConfig(String configPath) throws IOException {
         LOGGER.info("Загрузка конфигурации из файла: {}", configPath);
 
@@ -43,10 +39,6 @@ public class ApplicationConfig {
                 environment, maxWorkPosts, serviceSlotDuration);
     }
 
-    /**
-     * 🆕 Конструктор для тестов: принимает значения напрямую.
-     * НЕ бросает IOException — файл не читается!
-     */
     public ApplicationConfig(int maxWorkPosts, int serviceSlotDuration, String environment, String secretKey) {
         this.maxWorkPosts = maxWorkPosts;
         this.serviceSlotDuration = serviceSlotDuration;
